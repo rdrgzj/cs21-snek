@@ -41,6 +41,140 @@ newline:      .string "\n"
 # render -> print -> check status -> read move -> apply -> repeat
 # ============================================================
 main:
+# ============================================================
+# STARTUP MENU (Section 4.1)
+# [1] New Game         -> snake at [(3,3),(3,2),(3,1)], dir=R, spawn_food
+# [2] Start from State -> read L, coords, dir, food from console
+# ============================================================
+init_game:
+    la a0, msg_choose
+    li a7, 4
+    ecall
+
+    jal ra, read_line_buf
+    blez a0, exit_program                       # EOF -> exit cleanly
+    jal ra, next_char
+
+    li t0, 49                                   # '1'
+    beq a0, t0, init_new_game
+    li t0, 50                                   # '2'
+    beq a0, t0, init_custom_state
+    j init_game                                 # re-prompt on invalid choice
+
+init_new_game:
+    # Set snake_len = 3, facing Right (1), head-to-tail [(3,3), (3,2), (3,1)]
+    la t0, snake_len
+    li t1, 3
+    sw t1, 0(t0)
+
+    la t0, dir_code
+    li t1, 1                                    # 1 = Right
+    sw t1, 0(t0)
+
+    la t0, snake_row
+    li t1, 3
+    sw t1, 0(t0)
+    sw t1, 4(t0)
+    sw t1, 8(t0)
+
+    la t0, snake_col
+    li t1, 3
+    sw t1, 0(t0)                                # head col = 3
+    li t1, 2
+    sw t1, 4(t0)                                # body col = 2
+    li t1, 1
+    sw t1, 8(t0)                                # tail col = 1
+
+    jal ra, spawn_food                          # place initial food deterministically
+    j init_done
+
+init_custom_state:
+    # Line 1: Starting snake length L (3..7)
+    la a0, msg_len
+    li a7, 4
+    ecall
+    jal ra, read_line_buf
+    jal ra, next_char
+    addi s1, a0, -48                            # s1 = L ('0' -> 0)
+    la t0, snake_len
+    sw s1, 0(t0)
+
+    # Line 2: L coordinate pairs [(r0,c0),(r1,c1),...]
+    la a0, msg_coords
+    li a7, 4
+    ecall
+    jal ra, read_line_buf                       # read entire coordinate line once
+    li s0, 0                                    # s0 = segment index i
+
+ics_coord_loop:
+    bge s0, s1, ics_dir_read
+
+    jal ra, next_char                           # skips '[', '(', ',', ')', ']', spaces
+    addi t0, a0, -48                            # row[i]
+    slli t2, s0, 2                              # compute offset AFTER next_char
+    la t1, snake_row
+    add t1, t1, t2
+    sw t0, 0(t1)
+
+    jal ra, next_char
+    addi t0, a0, -48                            # col[i]
+    slli t2, s0, 2                              # compute offset AFTER next_char
+    la t1, snake_col
+    add t1, t1, t2
+    sw t0, 0(t1)
+
+    addi s0, s0, 1
+    j ics_coord_loop
+
+
+ics_dir_read:
+    # Line 3: Initial direction (U, R, D, L)
+    la a0, msg_dir
+    li a7, 4
+    ecall
+    jal ra, read_line_buf
+    jal ra, next_char
+    ori a0, a0, 32                              # normalize to lowercase
+
+    li t1, 0
+    li t0, 117                                  # 'u' -> 0
+    beq a0, t0, ics_dir_set
+    li t1, 1
+    li t0, 114                                  # 'r' -> 1
+    beq a0, t0, ics_dir_set
+    li t1, 2
+    li t0, 100                                  # 'd' -> 2
+    beq a0, t0, ics_dir_set
+    li t1, 3                                    # 'l' -> 3
+
+ics_dir_set:
+    la t0, dir_code
+    sw t1, 0(t0)
+
+    # Line 4: Initial food location (row, column)
+    la a0, msg_food
+    li a7, 4
+    ecall
+    jal ra, read_line_buf                       # read food line once
+    jal ra, next_char
+    addi t0, a0, -48
+    la t1, food_row
+    sw t0, 0(t1)
+
+    jal ra, next_char
+    addi t0, a0, -48
+    la t1, food_col
+    sw t0, 0(t1)
+
+init_done:
+    # Reset score, turn, and status before entering main_loop
+    la t0, score
+    sw zero, 0(t0)
+    la t0, turn
+    sw zero, 0(t0)
+    la t0, game_status
+    sw zero, 0(t0)
+
 main_loop:
     jal ra, render_board                        # rebuild board from state
     jal ra, print_state                         # draw board + status line
@@ -74,10 +208,6 @@ rb_fill:
     addi t0, t0, 1
     addi t1, t1, -1
     bnez t1, rb_fill
-
-    la t0, game_status
-    lw t0, 0(t0)
-    bnez t0, rb_body                            # skip food if not ACTIVE
 
     la t0, snake_len
     lw t0, 0(t0)
@@ -331,7 +461,12 @@ read_valid_move:
 rvm_loop:
     jal ra, read_line_buf
     blez a0, rvm_exit                           # EOF / empty read -> exit
-    jal ra, next_char
+    # accept exactly one character followed by Enter
+    la t0, in_buf
+    lbu a0, 0(t0)                               # the move
+    lbu t1, 1(t0)                               # must be newline or null
+    li t2, 32
+    bgeu t1, t2, rvm_bad                        # anything after the move = invalid
     ori a0, a0, 32                              # lowercase the char
 
     li t1, 0
@@ -349,6 +484,7 @@ rvm_loop:
     li t0, 120                                  # 'x'
     beq a0, t0, rvm_exit
 
+rvm_bad:
     la a0, msg_invalid
     li a7, 4
     ecall
@@ -481,16 +617,22 @@ grow_from_tail:
     sw s1, 8(sp)
     sw s2, 4(sp)
     sw s3, 0(sp)
-    mv s0, a0                                   # s0 = tail row
-    mv s1, a1                                   # s1 = tail col
+    mv s0, a0                                   # s0 = old tail row
+    mv s1, a1                                   # s1 = old tail col
 
-    # choose which border (if any) the tail lies on
+    # 1. Use the vacated old tail cell first (always free on a forward eat)
+    mv a0, s0
+    mv a1, s1
+    jal ra, cell_free
+    bnez a0, gft_old
+
+    # 2. Fallback only if old tail cell is unavailable
     li t0, 7
-    beqz s0, gft_horiz                          # top row
-    beq s0, t0, gft_horiz                       # bottom row
-    beqz s1, gft_vert                           # left col
-    beq s1, t0, gft_vert                        # right col
-    j gft_old                                   # interior: use tail as-is
+    beqz s0, gft_horiz
+    beq s0, t0, gft_horiz
+    beqz s1, gft_vert
+    beq s1, t0, gft_vert
+    j gft_old                               # interior: use tail as-is
 
 gft_horiz:
     # try above then below
@@ -578,29 +720,35 @@ am_abs:
     li t3, 2
     bne t2, t3, am_forward
 
-    # opposite: swap head and tail in place; no growth
+    # opposite: reverse all segments, so the body cells stay put
     la t0, snake_len
     lw t1, 0(t0)
     addi t1, t1, -1
-    slli t1, t1, 2                              # byte offset to tail
-
-    la t2, snake_row
-    add t3, t2, t1
-    lw t4, 0(t2)                                # head row
-    lw t5, 0(t3)                                # tail row
-    sw t5, 0(t2)
-    sw t4, 0(t3)
-
-    la t2, snake_col
-    add t3, t2, t1
+    slli t1, t1, 2              # right offset (tail)
+    li t0, 0                    # left offset (head)
+    la a1, snake_row
+    la a2, snake_col
+am_rev:
+    bge t0, t1, am_rev_done
+    add t2, a1, t0
+    add t3, a1, t1
     lw t4, 0(t2)
     lw t5, 0(t3)
     sw t5, 0(t2)
     sw t4, 0(t3)
-
-    li s3, 0                                    # no food eaten
+    add t2, a2, t0
+    add t3, a2, t1
+    lw t4, 0(t2)
+    lw t5, 0(t3)
+    sw t5, 0(t2)
+    sw t4, 0(t3)
+    addi t0, t0, 4
+    addi t1, t1, -4
+    j am_rev
+am_rev_done:
+    li s3, 0                    # no food eaten
     j am_turn
-
+   
 am_forward:
     # compute candidate head via dir_dr / dir_dc
     slli t0, s0, 2
