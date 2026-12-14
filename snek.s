@@ -1,3 +1,5 @@
+# MEMBERS: Jesua Alfaro, Jim Chen, Jana Rodriguez
+
 .data
 board:        .zero 64                          # 8x8 grid buffer, one byte per cell
 snake_row:    .word 3, 3, 3, 0, 0, 0, 0, 0      # row of each segment; index 0 = head
